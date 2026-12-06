@@ -1,0 +1,281 @@
+---
+title: "ExamCode"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+install.packages("pacman")
+library(pacman)
+
+#and then use pacman to get everything else
+pacman::p_load(tidyverse, conflicted, readr, car, afex, stringr, emmeans, readxl, dplyr, purrr, rstatix, tidyr)
+```
+
+```{r}
+getwd()
+
+files <- c("CogComData/ChatGPT.xlsx", "CogComData/Claude.xlsx", "CogComData/Gemini.xlsx", "CogComData/HumanClean.xlsx")
+
+combined_data <- map_dfr(files, read_excel)
+```
+
+Now I will get rid of the observing maxim columns as those are not needed yet. Also create separate data frames for the AI etc
+```{r}
+filtered_df <- combined_data %>% select(-q4_omr, -q8_omqual, -q12_omquan)
+
+ChatGPT <- filtered_df %>% dplyr::filter(Participant == "ChatGPT")
+
+Claude <- filtered_df %>% dplyr::filter(Participant == "Claude")
+
+Gemini <- filtered_df %>% dplyr::filter(Participant == "Gemini")
+
+Human <- filtered_df %>% dplyr:: filter(Participant == "Human")
+```
+
+
+Working out accuracy for each dataframe
+```{r}
+accuracy_items <- c("q1_fmr", "q2_fmr", "q3_fmr", "q5_fmqual", "q6_fmqual", "q7_fmqual", "q9_fmquan", "q10_fmquan", "q11_fmquan")
+
+filtered_df$Accuracy <- rowMeans(filtered_df[, accuracy_items] == 1)
+
+ChatGPT$Accuracy <- rowMeans(ChatGPT[, accuracy_items] == 1)
+
+Claude$Accuracy <- rowMeans(Claude[, accuracy_items] == 1)
+
+Gemini$Accuracy <- rowMeans(Gemini[, accuracy_items] == 1)
+
+Human$Accuracy <- rowMeans(Human[, accuracy_items] == 1)
+```
+
+Statistically checking and removing outliers 
+```{r}
+mean_accuracy <- mean(filtered_df$Accuracy) 
+sd_accuracy <- sd(filtered_df$Accuracy)
+upper_limit <- mean_accuracy + 3*sd_accuracy
+lower_limit <- mean_accuracy - 3*sd_accuracy
+
+filtered_df <- filtered_df %>% dplyr::filter(between(Accuracy, lower_limit, upper_limit))
+
+filtered_df
+```
+There were not outliers 3SD away from the mean therefore no data was removed.
+
+
+
+Plotting the one way between subjects ANOVA
+```{r}
+filtered_df$ID <- 1:nrow(filtered_df)
+
+anova_model_1 <- afex::aov_ez(
+  id = "ID",                   
+  dv = "Accuracy",                        
+  between = "Participant",            
+  data = filtered_df,               
+  observed = "Participant")
+
+summary(anova_model_1)
+```
+
+Assumptions testing for normality
+```{r}
+plot(anova_model_1$lm, 2)
+
+hist(filtered_df$Accuracy)
+
+shapiro.test(Human$Accuracy)
+shapiro.test(Gemini$Accuracy)
+shapiro.test(Claude$Accuracy)
+shapiro.test(ChatGPT$Accuracy)
+```
+Checking for equal variance of residuals 
+```{r}
+# Plotting variance for residuals
+
+plot(anova_model_1$lm, 3)
+
+
+# Running a Levene's test on the raw data points
+
+leveneTest(Accuracy ~ Participant, filtered_df)
+```
+Conclusion from assumption checks: 
+Normality is broken. 
+Variance of residuals is fine. 
+Therefore we use a non parametric ANOVA.
+We cannot log transform accuracy or try force it to be normal. 
+
+
+
+
+
+As normality assumption is broken, we use non parametric alternatives 
+```{r}
+kruskal.test(Accuracy ~ Participant, data = filtered_df)
+
+filtered_df %>% group_by(Participant) %>% summarise(avg_acc = mean(Accuracy), sd_acc = sd(Accuracy))
+```
+Exact same conclusion as the parametric ANOVA 
+
+
+
+Post HOC
+```{r}
+rstatix::dunn_test(filtered_df, Accuracy ~ Participant)
+```
+
+
+
+
+Visualize the results
+```{r}
+filtered_df %>% ggplot(aes(x=Participant, y=Accuracy, colour=Participant)) + 
+  theme_minimal() + 
+  labs(x="Participant", y="Accuracy") + 
+  geom_boxplot(width = 0.5) +
+  ggtitle("Accuracy of interpreting implicature across participant groups.") + 
+  stat_summary(fun=mean, geom="point", shape=23, colour="Black")
+  
+```
+
+
+
+
+
+
+
+
+
+
+Mixed ANOVA 
+
+Now im gonna create a new accuracy column for each type of implicature
+```{r}
+relation <- c("q1_fmr", "q2_fmr", "q3_fmr")
+filtered_df$relation_accuracy <- rowMeans(filtered_df[, relation] == 1)
+
+
+quality <- c("q5_fmqual", "q6_fmqual", "q7_fmqual")
+filtered_df$quality_accuracy <- rowMeans(filtered_df[, quality] == 1)
+
+
+quantity <- c("q9_fmquan", "q10_fmquan", "q11_fmquan")
+filtered_df$quantity_accuracy <- rowMeans(filtered_df[, quantity] == 1)
+```
+
+Put the data into a df that is appropriate for mixed ANOVA
+```{r}
+mixed_data <- filtered_df %>% pivot_longer(cols = c(relation_accuracy, quality_accuracy, quantity_accuracy), names_to = "ImplicatureType", values_to = "Acc")
+```
+
+Fitting the mixed ANOVA
+```{r}
+mixed_model <- afex::aov_ez(id = "ID",
+             dv = "Acc", 
+             within = "ImplicatureType",
+             between = "Participant",
+             data = mixed_data)
+
+
+summary(mixed_model)
+```
+Participant: Ignoring implicature type Humans, ChatGPT, Claude and Gemini do differ in overall accuracy. *p* = < .001
+Implicature type: Ignoring which participant answered, at least one of relation, quantity and quality significantly different in accuracy. *p* = < .001
+Interaction of participant and type of implicature: The effect of implicature type on accuracy for that maxim differs across participants. *p* = < .001 
+
+
+
+However we need to check assumptions
+1. Normality of residuals 
+```{r}
+residuals_mixed <- residuals(mixed_model)
+
+qqnorm(residuals_mixed)
+qqline(residuals_mixed)
+
+# Shapiro–Wilk test
+shapiro.test(residuals_mixed)
+```
+That does NOT look normally distributed.
+Shapiro-Wilk has a p value *p* = < .001 therefore the data is NOT normally distributed
+
+
+2. Homosexuality equal variance of residuals 
+```{r}
+by(mixed_data,                    # the data frame to split up
+   mixed_data$ImplicatureType,         # split the data by congruency level
+   function(d)                    # what to do with each chunk (d is that chunk of data)
+     leveneTest(Acc ~ Participant,    # Levene's test
+                data = d))        # use the chunk (d), not the full data
+```
+Quality: p value < .001 
+Quantity: p = .20
+Relation: p = 0.11
+
+There is variance in quality accuracy but not in quantity accuracy nor relation accuracy.  
+
+
+3. Sphericity is FINE
+We can see this in the ANOVA results p = .864
+
+
+Raw numbers...
+```{r}
+mixed_data %>% group_by(Participant, ImplicatureType) %>% 
+  summarise(Mean = mean(Acc), SD = sd(Acc), .groups = "drop")
+```
+Both Gemini and ChatGPT appear have massive variance in their accuracy for quality compared to quantity which explains the variance results. 
+
+
+Make a visual plot.
+```{r}
+mixed_data %>% ggplot(aes(x=ImplicatureType, y=Acc, colour=Participant, group=Participant)) + 
+  stat_summary(fun = mean, geom = "line", linewidth = 1) +
+  stat_summary(fun = mean, geom = "point", size = 3) + 
+  labs(x="Implicature Type", y="Mean Accuracy") + 
+  theme_minimal()
+
+
+
+
+```
+
+I have NOT done a post HOC yet because we need technically need to use a ART (Assigned Rank Transformation) mixed ANOVA now instead of using the results we got for the earlier mixed ANOVA as the assumptions of normality and equal variance is broken for the earlier ANOVA. 
+
+If you'd like to try or look for yourself it is in class 11 part 1 under the mixed ANOVA section which is also where I got the majority of the code for this too.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
