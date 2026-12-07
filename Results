@@ -12,7 +12,7 @@ install.packages("pacman")
 library(pacman)
 
 #and then use pacman to get everything else
-pacman::p_load(tidyverse, conflicted, readr, car, afex, stringr, emmeans, readxl, dplyr, purrr, rstatix, tidyr)
+pacman::p_load(tidyverse, conflicted, readr, car, afex, stringr, emmeans, readxl, dplyr, purrr, rstatix, tidyr, ARTool)
 ```
 
 ```{r}
@@ -80,6 +80,7 @@ anova_model_1 <- afex::aov_ez(
 
 summary(anova_model_1)
 ```
+We can see that there is a significant difference between at least one of the means between participants. 
 
 Assumptions testing for normality
 ```{r}
@@ -92,6 +93,8 @@ shapiro.test(Gemini$Accuracy)
 shapiro.test(Claude$Accuracy)
 shapiro.test(ChatGPT$Accuracy)
 ```
+Does not normally distributed, all p values are below significance threshold of 0.05, therefore none of the participant (human, claude, gemini, chatGPT) accuracies are normally distributed. 
+
 Checking for equal variance of residuals 
 ```{r}
 # Plotting variance for residuals
@@ -105,7 +108,7 @@ leveneTest(Accuracy ~ Participant, filtered_df)
 ```
 Conclusion from assumption checks: 
 Normality is broken. 
-Variance of residuals is fine. 
+Variance of residuals is fine... *p* > 0.05
 Therefore we use a non parametric ANOVA.
 We cannot log transform accuracy or try force it to be normal. 
 
@@ -113,7 +116,7 @@ We cannot log transform accuracy or try force it to be normal.
 
 
 
-As normality assumption is broken, we use non parametric alternatives 
+As normality assumption is broken, we use non parametric alternatives for our ANOVA.
 ```{r}
 kruskal.test(Accuracy ~ Participant, data = filtered_df)
 
@@ -171,6 +174,13 @@ Put the data into a df that is appropriate for mixed ANOVA
 ```{r}
 mixed_data <- filtered_df %>% pivot_longer(cols = c(relation_accuracy, quality_accuracy, quantity_accuracy), names_to = "ImplicatureType", values_to = "Acc")
 ```
+
+I also need to force the participant and implucature type columns into being factors rather than characters
+```{r}
+mixed_data$Participant <- factor(mixed_data$Participant)
+mixed_data$ImplicatureType <- factor(mixed_data$ImplicatureType)
+```
+
 
 Fitting the mixed ANOVA
 ```{r}
@@ -237,23 +247,59 @@ mixed_data %>% ggplot(aes(x=ImplicatureType, y=Acc, colour=Participant, group=Pa
   stat_summary(fun = mean, geom = "line", linewidth = 1) +
   stat_summary(fun = mean, geom = "point", size = 3) + 
   labs(x="Implicature Type", y="Mean Accuracy") + 
+  ggtitle("Participants vs maxims of conversation.")
   theme_minimal()
-
-
-
-
 ```
 
-I have NOT done a post HOC yet because we need technically need to use a ART (Assigned Rank Transformation) mixed ANOVA now instead of using the results we got for the earlier mixed ANOVA as the assumptions of normality and equal variance is broken for the earlier ANOVA. 
-
-If you'd like to try or look for yourself it is in class 11 part 1 under the mixed ANOVA section which is also where I got the majority of the code for this too.
 
 
 
 
+As the assumptions of normality and equal variance are broke, we need to use an ART for our statistical analysis instead. 
+The following numbers are what we would report NOT the earlier mixed ANOVA. 
+```{r}
+mixed_model_art <- art(Acc ~ Participant*ImplicatureType, data = mixed_data)
+anova(mixed_model_art)
+```
+1. At least one participant has a significantly different average accuracy. 
+2. At least one type of implicature has a significant difference in average accuracy. 
+3. The effect of implicature type depends on the participant. 
+All p values are below 0.05
+LOVELY 
+
+Leads into ART post HOC to see what these differences actually are. 
+```{r}
+#post hoc for main effects of participant 
+art.con(mixed_model_art, "Participant")
+```
+Ignore the warning, it just means look at the interaction post hoc for more accurate interpretations. 
+CONCLUSIONS 
+Remember this is only comparing the differences between participants in AVERAGE accuracy across ALL implicature types. 
+
+Claude significantly outperforms chat. (The estimate doesn't really mean anything just look at the negative). P value is fine therefore this is a significant difference. 
+
+Chat outperforms Gemini. P value is above 0.05 therefore NOT significant. 
+
+Humans demolish ChatGPT - significant 
+Claude demolishes Gemini - significant 
+Humans beat Claude - significant 
+Humans demolish Gemini - significant
 
 
+```{r}
+#post hoc for main effects of implicature type
+art.con(mixed_model_art, "ImplicatureType")
+```
+What is the effect of the average accuracy between implicature types across all the participants. Quality was answered significantly more accurately than quantity. P value < 0.05 = significant. 
+Quality was answered significantly more accurately than relation. 
+Relation was answered significantly more accurately than quantity. 
 
+
+```{r}
+#post hoc for interaction itself 
+art.con(mixed_model_art, "Participant:ImplicatureType")
+```
+I aint reading alldat yall can decipher what is significant urself. If p value is <0.05 then it is significant. if the estimate is negative them the right side accuracy is larger than the left side accuracy. vice versa. if p value is over 0.05 then it is not a significant interaction reguardless of estimate. We can probably just grab whatever is needed if we need numbers for something specific like how humans quality compares to gemini quality or smth. 
 
 
 
